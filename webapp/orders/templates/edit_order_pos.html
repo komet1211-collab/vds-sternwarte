@@ -140,7 +140,7 @@
             <tbody>
               <tr>
                 <td class="text-center">
-                  {{ header_form.telescope(size=1, class_='telescope_box') }}
+                  {{ header_form.telescope_id(size=1, class_='telescope_box') }}
                 </td>
                 <td class="text-center">
 
@@ -228,7 +228,7 @@ Nach beidem kann zukünftig in der Datenbank gesucht werden.">
                     </div>
                   </td>
 
-                  <td class="text-center">{{ rowform.filterset(size=1, class_='filterset_box') }}</td>
+                  <td class="text-center">{{ rowform.filterset_id(size=1, class_='filterset_box') }}</td>
                   <td class="expert-field">{{ rowform.target_coordinates }}</td>
                   <td class="expert-field">{{ rowform.target_coordinates_lock(size=1) }}</td>
                   <td class="text-center">{{ rowform.exposure_count(size=2) }}</td>
@@ -373,7 +373,6 @@ document.getElementById('calendar-container-modal')?.addEventListener('hidden.bs
   }
 });
 
-{% if is_new %}
 /* ===================== Observatorium -> Teleskope (nur neuer Antrag) ===================== */
 document.getElementById('observatory_select')?.addEventListener('change', function () {
   const selects = document.querySelectorAll('#positions-root select.telescope_box');
@@ -399,7 +398,6 @@ document.getElementById('observatory_select')?.addEventListener('change', functi
       });
     });
 });
-{% endif %}
 
 /* ===================== Expert Fields (safe + disables hidden required) ===================== */
 function setExpertFieldsEnabled(enabled) {
@@ -936,7 +934,7 @@ function renumberRowsInAllBlocks() {
         const controls = row.querySelectorAll('input[name], select[name], textarea[name]');
 
         // telescope/target pro Zeile mitschicken
-        addHidden(hidden, `positions-${globalIdx}-telescope`, telescopeVal);
+        addHidden(hidden, `positions-${globalIdx}-telescope_id`, telescopeVal);
         addHidden(hidden, `positions-${globalIdx}-target`, targetVal);
 
         // <<< WICHTIG: Block/Row für UI-Rekonstruktion >>>
@@ -946,7 +944,7 @@ function renumberRowsInAllBlocks() {
         controls.forEach((el) => {
           const key = fieldKeyFromName(el.name);
           if (!key) return;
-          if (key === 'telescope' || key === 'target') return;
+          if (key === 'telescope_id' || key === 'target') return;
           if (key === 'block_no' || key === 'row_in_block') return; // doppelt vermeiden (falls irgendwann gerendert)
           addHidden(hidden, `positions-${globalIdx}-${key}`, readValue(el));
         });

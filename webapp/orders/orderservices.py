@@ -1,5 +1,5 @@
 from flask_login import current_user
-from datetime import datetime, timedelta, time
+from datetime import date, datetime, timedelta, time
 import uuid
 from webapp.model.db import Catalogue
 from sqlalchemy import func
@@ -342,9 +342,9 @@ def position_data(position_items):
     """
     return [
         {
-            "telescope": pos.telescope_id,
+            "telescope_id": pos.telescope_id,
             "target": pos.target,
-            "filterset": pos.filterset_id,
+            "filterset_id": pos.filterset_id,
             "target_objecttype": pos.target_objecttype,
             "target_coordinates": pos.target_coordinates,
             "target_coordinates_lock": pos.target_coordinates_lock != "0",
@@ -407,13 +407,13 @@ def set_position_choices(form, observatory_id):
     """
     tel_choices = [(x.id, x.name) for x in telescope_query(observatory_id)]
     for pos_form in form.positions:
-        pos_form.telescope.choices = tel_choices
-        selected_telescope_id = pos_form.telescope.data
+        pos_form.telescope_id.choices = tel_choices
+        selected_telescope_id = pos_form.telescope_id.data
         fs_choices = filterset_query(selected_telescope_id) if selected_telescope_id else []
-        if not pos_form.filterset.data:
-            pos_form.filterset.choices = [("", "Auswählen")] + [(x.id, x.name) for x in fs_choices]
+        if not pos_form.filterset_id.data:
+            pos_form.filterset_id.choices = [("", "Auswählen")] + [(x.id, x.name) for x in fs_choices]
         else:
-            pos_form.filterset.choices = [(x.id, x.name) for x in fs_choices]
+            pos_form.filterset_id.choices = [(x.id, x.name) for x in fs_choices]
 
 
 def apply_head(order_head, head_form):
@@ -469,9 +469,9 @@ def save_positions_service(form, order_id, form_data):
                 block_no=block_numbers[idx],
                 row_in_block=row_in_block,
                 observation_request_id=order_id,
-                telescope_id=pos_form.telescope.data,
+                telescope_id=pos_form.telescope_id.data,
                 target=pos_form.target.data,
-                filterset_id=pos_form.filterset.data,
+                filterset_id=pos_form.filterset_id.data,
                 target_objecttype=pos_form.target_objecttype.data,
                 target_coordinates=pos_form.target_coordinates.data,
                 target_coordinates_lock=lock_db,
@@ -521,7 +521,25 @@ def submit_order_service(order_id):
     return messages
 
 
-def order_form_problems(form):
+def future_date_error(request_date):
+    """Check that the requested date lies in the future.
+
+    The calendar picker only offers future days, but the server must not rely
+    on it: a saved order can be reopened and posted with any date.
+
+    :param request_date: requested date (``date`` or ``datetime``) or ``None``.
+    :return: message for the user, or ``None`` if the date is fine or missing
+        (a missing date is reported separately).
+    """
+    if not request_date:
+        return None
+    day = request_date.date() if isinstance(request_date, datetime) else request_date
+    if day <= date.today():
+        return "Das Datum muss in der Zukunft liegen. Bitte wähle über den Button „Kalender“ ein anderes Datum aus."
+    return None
+
+
+def order_form_errors(form):
     """Check the posted order form for data the database needs.
 
     The form is not validated with WTForms, so missing values would only show
@@ -530,14 +548,16 @@ def order_form_problems(form):
     :param form: ``ObservationRequestPositionsForm`` with the posted data.
     :return: list of messages for the user; empty if the order can be saved.
     """
-    problems = []
+    errors = []
     if not form.head.request_date.data:
-        problems.append("Bitte wähle über den Button „Kalender“ ein Datum aus.")
+        errors.append("Bitte wähle über den Button „Kalender“ ein Datum aus.")
+    elif date_error := future_date_error(form.head.request_date.data):
+        errors.append(date_error)
     if not form.head.observatory_name.data:
-        problems.append("Bitte wähle ein Observatorium aus.")
-    if any(not pos_form.telescope.data for pos_form in form.positions):
-        problems.append("Bitte wähle in jeder Aufnahmezeile ein Teleskop aus.")
-    return problems
+        errors.append("Bitte wähle ein Observatorium aus.")
+    if any(not pos_form.telescope_id.data for pos_form in form.positions):
+        errors.append("Bitte wähle in jeder Aufnahmezeile ein Teleskop aus.")
+    return errors
 
 
 DATE_TAKEN_MESSAGE = "Der {date} ist bereits reserviert. Bitte wähle ein anderes Datum."
