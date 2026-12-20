@@ -7,6 +7,9 @@
   .expert-field.visible { display: table-cell; }
   #coord-btn { display: none; }
   #coord-btn.visible { display: inline-block; }
+  /* Zeitraum über 30°: zwei Zeilen Platz, damit der Inhalt beim Wechsel von
+     "wird berechnet" zum Ergebnis nicht springt (target-visibility.js) */
+  .target-visibility:not(:empty) { min-height: 2lh; }
 </style>
 
 {# order_id is None for a new order that is not saved yet #}
@@ -14,7 +17,10 @@
 
 <h2>{{ 'Antrag für Teleskopzeit bearbeiten' }}</h2>
 
-<form id="edit-pos-form" method="post"
+{# autocomplete="off": der Browser stellt beim Neuladen keine alten Eingaben
+   wieder her; sonst entsteht ein Mischzustand (z. B. Datum gesetzt, aber
+   Anzeige leer, Teleskopliste nicht geladen) #}
+<form id="edit-pos-form" method="post" autocomplete="off"
       action="{{ url_for('orders.actionhandler') if is_new else url_for('orders.edit_order_pos', order_id=order_id) }}"
       data-filtersets-url="{{ url_for('orders.get_filtersets') }}"
 >
@@ -28,27 +34,19 @@
       Antragssteller: {{ current_user.firstname }} {{ current_user.surname }} ({{ current_user.name }})
       {% if not is_new %}Status: {{ form.head.status_label.data }}{% endif %}
     </span>
-
-    {# Expertenmodus (aktuell deaktiviert)
-    <div class="form-check p-2 bg-danger rounded d-flex align-items-center ms-3">
-      <input class="form-check-input expert-big me-2" type="checkbox" id="expert_switch"
-             {% if expert_mode in [True, "True", "true", 1, "1"] %} checked {% endif %}>
-      <label class="form-check-label fw-bold" for="expert_switch">erweiterter Modus</label>
-    </div>
-    #}
   </div>
 
   <!-- Kopfbereich -->
   <table class="table table-bordered table-striped table-hover">
     <thead>
       <tr>
-        <th>Datum</th>
-   <!-- <th>Antragsteller</th> -->
         <th>Observatorium</th>
+        <th>Datum</th>
       </tr>
     </thead>
     <tbody>
       <tr>
+        <td>{{ form.head.observatory_name(id="observatory_select", data_telescopes_url=url_for('orders.get_telescopes', observatory_id=0)) }}</td>
         <td>
           {{ form.head.request_date(class="form-control", type="hidden") }}
           <span id="selected_date_display">
@@ -69,8 +67,13 @@
             Kalender
           </button>
         </td>
-        <!-- <td>{{ form.head.requester_name() }}</td> -->
-        <td>{{ form.head.observatory_name(id="observatory_select", data_telescopes_url=url_for('orders.get_telescopes', observatory_id=0)) }}</td>
+      </tr>
+      <tr>
+        <td colspan="2" id="astro-night" class="small text-muted" data-url="{{ url_for('orders.get_astronomical_night') }}">
+          Astronomische Nacht: <span id="astro-night-text">Bitte Observatorium und Datum wählen</span>
+          {# Warnung, wenn dem Standort Koordinaten fehlen; Text kommt von der API #}
+          <div id="astro-night-warning" class="alert alert-warning py-1 px-2 mt-1 mb-0 d-none" role="alert"></div>
+        </td>
       </tr>
     </tbody>
   </table>
@@ -94,165 +97,15 @@
 
   <hr class="mt-2 mb-2">
 
-  <!-- Block-Toolbar -->
-  <div class="d-flex justify-content-center gap-2 flex-wrap mb-2">
-    <button class="btn btn-light" id="move-up" type="button" title="Aktiven Block nach oben">
-      <i class="bi bi-arrow-up"></i>
-    </button>
-    <button class="btn btn-light" id="move-down" type="button" title="Aktiven Block nach unten">
-      <i class="bi bi-arrow-down"></i>
-    </button>
-    <div class="vr mx-1"></div>
-    <button class="btn btn-secondary" id="copy-active" type="button" title="Aktiven Block kopieren">
-      <i class="bi bi-files"></i>
-    </button>
-    <button class="btn btn-secondary" id="add-new" type="button" title="Leeren Block hinzufügen">
-      <i class="bi bi-plus"></i>
-    </button>
-    <button class="btn btn-danger" id="delete-active" type="button" title="Aktiven Block löschen">
-      <i class="bi bi-trash"></i>
-    </button>
-  </div>
-
-  <!-- Positionen -->
-  <div class="container py-4">
-    <div id="positions-root">
-
-        {% for block in blocks %}
-        {% set header_idx = block.row_indices[0] %}
-        {% set header_form = form.positions[header_idx] %}
-
-        <div class="position-block position-relative border border-primary rounded-3 p-3 mb-3"
-             data-index="{{ loop.index0 }}" tabindex="0" aria-selected="false">
-
-          <span class="active-badge badge bg-primary position-absolute top-0 end-0 me-2 mt-2 d-none">
-            Aktiver Block
-          </span>
-
-          <!-- obere Tabelle: Block-Header -->
-          <table class="table table-bordered table-striped table-hover mb-1">
-            <thead>
-              <tr>
-                <th class="text-center">Teleskop</th>
-                <th class="text-center">Objekt oder Koordinaten (Epoche J2000)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="text-center">
-                  {{ header_form.telescope_id(size=1, class_='telescope_box') }}
-                </td>
-                <td class="text-center">
-
-                  <div class="d-flex align-items-center gap-3 flex-nowrap justify-content-center">
-                    {{ header_form.target(placeholder="Objekt", class_="target_input") }}
-
-                    <div class="form-check">
-                      <input class="form-check-input coord-toggle" type="checkbox">
-                      <label class="form-check-label">Koordinaten eingeben (Epoche J2000)</label>
-                      <span data-bs-toggle="tooltip" data-bs-placement="top"
-                            title="Auch bei Eingabe von Koordinaten einen Katalogobjektnamen angeben.
-Existiert kein Katalogobjektname, dann benutzerdefinierten Objektnamen angeben.
-Nach beidem kann zukünftig in der Datenbank gesucht werden.">
-                        <i class="bi bi-question-circle text-info"></i>
-                      </span>
-                    </div>
-                  </div>
-
-                  <!-- Koordinatenbereich -->
-                  <div class="coord-fields d-flex mt-2 d-none d-flex flex-wrap align-items-center gap-3 justify-content-center">
-                    <label class="mb-1">RA:</label>
-                    <input type="number" class="ra-h form-control form-control-sm" placeholder="h" min="0" max="23" style="width:60px;">
-                    <input type="number" class="ra-m form-control form-control-sm" placeholder="m" min="0" max="59" style="width:60px;">
-                    <input type="number" class="ra-s form-control form-control-sm" placeholder="s" step="0.01" min="0" max="59.999" style="width:80px;">
-
-                    <label class="mb-1">DEC:</label>
-                    <select class="dec-sign form-control form-control-sm" style="width:30px;">
-                      <option value="+">+</option>
-                      <option value="-">−</option>
-                    </select>
-                    <input type="number" class="dec-d form-control form-control-sm" placeholder="°" min="0" max="90" style="width:60px;">
-                    <input type="number" class="dec-m form-control form-control-sm" placeholder="′" min="0" max="59" style="width:60px;">
-                    <input type="number" class="dec-s form-control form-control-sm" placeholder="″" step="0.01" min="0" max="59.999" style="width:80px;">
-                  </div>
-
-                </td>
-              </tr>
-            </tbody>
-          </table>
-
-          <!-- Aufnahmedetails -->
-          <table class="table table-bordered table-striped table-hover mb-0">
-            <thead>
-              <tr>
-                <th class="text-center">Aktionen</th>
-                <th class="text-center">
-                  Filterset
-                  <span data-bs-toggle="tooltip" data-bs-placement="top"
-                        title="Die Auswahl von einzelnen oder einer Gruppe Filter.">
-                    <i class="bi bi-question-circle text-info"></i>
-                  </span>
-                </th>
-                <th class="expert-field">Koordinaten RA DEC</th>
-                <th class="expert-field">Sperre</th>
-                <th class="text-center">Anzahl Bilder</th>
-                <th class="text-center">Bel. Zeit</th>
-                <th class="text-center">Mosaik</th>
-                <th class="expert-field">Startzeit</th>
-                <th class="expert-field">Gain</th>
-                <th class="expert-field">Offset</th>
-                <th class="expert-field">Dither</th>
-                <th class="expert-field">Focus</th>
-              </tr>
-            </thead>
-
-            <tbody class="rows-body">
-              {% for global_idx in block.row_indices %}
-                {% set rowform = form.positions[global_idx] %}
-                <tr class="pos-row" data-global-idx="{{ global_idx }}" data-row-in-block="{{ loop.index }}">
-                  <td class="text-center">
-                    <div class="btn-group" role="group">
-                      <button type="button" class="btn btn-sm btn-light" data-row-move="up" title="Zeile nach oben">
-                        <i class="bi bi-arrow-up"></i>
-                      </button>
-                      <button type="button" class="btn btn-sm btn-light" data-row-move="down" title="Zeile nach unten">
-                        <i class="bi bi-arrow-down"></i>
-                      </button>
-                      <button type="button" class="btn btn-sm btn-secondary" data-row-copy title="Zeile kopieren">
-                        <i class="bi bi-files"></i>
-                      </button>
-                      <button type="button" class="btn btn-sm btn-danger" data-row-delete title="Zeile löschen">
-                        <i class="bi bi-trash"></i>
-                      </button>
-                      <button type="button" class="btn btn-sm btn-secondary" data-row-add>+ Zeile</button>
-                    </div>
-                  </td>
-
-                  <td class="text-center">{{ rowform.filterset_id(size=1, class_='filterset_box') }}</td>
-                  <td class="expert-field">{{ rowform.target_coordinates }}</td>
-                  <td class="expert-field">{{ rowform.target_coordinates_lock(size=1) }}</td>
-                  <td class="text-center">{{ rowform.exposure_count(size=2) }}</td>
-                  <td class="text-center">{{ rowform.exposure_time(size=2) }}</td>
-                  <td class="text-center">
-                  <div class="form-check d-flex justify-content-center">
-                  {{ rowform.mosaic(class_="form-check-input") }}
-                  </div>
-                  </td>
-                  <td class="expert-field">{{ rowform.exposure_starttime(size=1, placeholder="HH:MM") }}</td>
-                  <td class="expert-field">{{ rowform.exposure_gain(size=1) }}</td>
-                  <td class="expert-field">{{ rowform.exposure_offset(size=1) }}</td>
-                  <td class="expert-field">{{ rowform.exposure_dither(size=1) }}</td>
-                  <td class="expert-field">{{ rowform.exposure_focus(size=1) }}</td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-
-        </div>
-      {% endfor %}
-
-    </div>
-  </div>
+{# Gemeinsamer Positions-Block-Editor (Markup + JS siehe Partial / edit-pos.js) #}
+{% set show_lights_column = false %}
+{% set show_hidden_coord_inputs = false %}
+{% set show_mosaic_panel = false %}
+{% set show_block_type_and_panel = true %}
+{% set show_exposure_times = true %}
+{% set catalogue_search_url = url_for('orders.get_catalogue_search') %}
+{% set visibility_url = url_for('orders.get_target_visibility') %}
+{% include "position_block.html" with context %}
 
   <div id="date_required_hint" class="alert alert-warning d-none" role="alert">
     Bitte wähle über den Button „Kalender“ ein Datum aus.
@@ -266,12 +119,6 @@ Nach beidem kann zukünftig in der Datenbank gesucht werden.">
 
   <button type="submit" class="btn btn-secondary" name="action" value="save_order"
           onclick="return requireDate();">Speichern</button>
-
-  {#
-  <button type="button" class="btn btn-danger" data-bs-toggle="modal" data-bs-target="#checkPopup">
-    Überprüfen
-  </button>
-  #}
 
   {% if not is_new %}
   <button id="coord-btn" type="submit" class="btn btn-danger" name="action" value="resolve_coordinates">
@@ -288,30 +135,12 @@ Nach beidem kann zukünftig in der Datenbank gesucht werden.">
 
 </form>
 
-{#
-<!-- Modal  -->
-<div class="modal fade" id="checkPopup" tabindex="-1" aria-labelledby="checkPopupLabel" aria-hidden="true">
-  <div class="modal-dialog">
-    <div class="modal-content">
-      <div class="modal-header">
-        <h5 class="modal-title" id="checkPopupLabel">Prüfergebnis</h5>
-        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
-      </div>
-      <div class="modal-body">Alles OK</div>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Schließen</button>
-      </div>
-    </div>
-  </div>
-</div>
-#}
-
 <!-- Kalender-Modal -->
 <div class="modal fade" id="calendar-container-modal" tabindex="-1" aria-labelledby="calendarModalLabel" aria-hidden="true">
   <div class="modal-dialog modal-lg"><div class="modal-content">
     <div class="modal-header">
       <h5 class="modal-title" id="calendarModalLabel">Datum auswählen</h5>
-      <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
     </div>
     <div class="modal-body">
         <!-- Calendar will be loaded here -->
@@ -365,6 +194,7 @@ function requireDate() {
   if (dateHint) dateHint.classList.toggle('d-none', !missing);
   return !missing;
 }
+
 // Hinweis ausblenden, sobald im Kalender ein Datum gewählt wurde
 document.getElementById('calendar-container-modal')?.addEventListener('hidden.bs.modal', () => {
   const dateInput = document.getElementById('{{ form.head.request_date.id }}');
@@ -399,580 +229,123 @@ document.getElementById('observatory_select')?.addEventListener('change', functi
     });
 });
 
-/* ===================== Expert Fields (safe + disables hidden required) ===================== */
-function setExpertFieldsEnabled(enabled) {
-  document.querySelectorAll('.expert-field').forEach(cell => {
-    cell.classList.toggle('visible', enabled);
-    cell.querySelectorAll('input, select, textarea').forEach(ctrl => {
-      if (!enabled) {
-        ctrl.disabled = true;
-        ctrl.removeAttribute('required');
-      } else {
-        ctrl.disabled = false;
-      }
-    });
-  });
-}
-function toggleExpertFields() {
-  const expertSwitch = document.getElementById('expert_switch');
-  if (!expertSwitch) {
-    setExpertFieldsEnabled(false);
-    return;
-  }
-  setExpertFieldsEnabled(expertSwitch.checked);
-  const coordBtn = document.getElementById('coord-btn');
-  if (coordBtn) coordBtn.classList.toggle('visible', expertSwitch.checked);
-}
+/* ===================== Wiederhergestellte Eingaben abgleichen ===================== */
+// Stellt ein Browser trotz autocomplete="off" alte Eingaben wieder her (Neuladen,
+// Zurück-Taste), tut er das ohne Ereignisse. Dann Datumsanzeige und Teleskopliste
+// an die wiederhergestellten Werte anpassen.
+function syncRestoredState() {
+  const dateInput = document.getElementById('{{ form.head.request_date.id }}');
+  const display = document.getElementById('selected_date_display');
+  const m = dateInput?.value.match(/^(\d\d\d\d)-(\d\d)-(\d\d)$/);
+  if (display) display.textContent = m ? [m[3], m[2], m[1]].join('.') : 'Kein Datum ausgewählt';
 
-/* =====================  Block-Reihenfolge ===================== */
-function updateBlockMoveButtons() {
-  const blocks = document.querySelectorAll('#positions-root .position-block');
-  const show = blocks.length >= 2;
-
-  const moveUp = document.getElementById('move-up');
-  const moveDown = document.getElementById('move-down');
-  const deleteActive = document.getElementById('delete-active');
-
-  if (moveUp) moveUp.style.display = show ? '' : 'none';
-  if (moveDown) moveDown.style.display = show ? '' : 'none';
-  if (deleteActive) deleteActive.style.display = show ? '' : 'none';
-}
-function renumberAllBlocks() {
-  const blocks = document.querySelectorAll('#positions-root .position-block');
-  blocks.forEach((block, idx) => {
-    block.dataset.index = String(idx); // 0..n (für block_no im Flatten)
-  });
-}
-
-/* ===================== Block active selection ===================== */
-function getActiveBlock() {
-  return document.querySelector('#positions-root .position-block.active')
-      || document.querySelector('#positions-root .position-block');
-}
-function setActive(block) {
-  document.querySelectorAll('#positions-root .position-block').forEach(b => {
-    b.classList.remove('active','border-primary');
-    b.classList.add('border-transparent');
-    b.setAttribute('aria-selected','false');
-    const badge = b.querySelector('.active-badge');
-    if (badge) badge.classList.add('d-none');
-  });
-  if (block) {
-    block.classList.add('active','border-primary');
-    block.classList.remove('border-transparent');
-    block.setAttribute('aria-selected','true');
-    const badge = block.querySelector('.active-badge');
-    if (badge) badge.classList.remove('d-none');
+  const observatory = document.getElementById('observatory_select');
+  const emptyTelescopes = [...document.querySelectorAll('#positions-root select.telescope_box')]
+    .some(select => select.options.length === 0);
+  if (observatory?.value && emptyTelescopes) {
+    observatory.dispatchEvent(new Event('change', { bubbles: true }));
   }
 }
+window.addEventListener('pageshow', syncRestoredState);
+</script>
 
-/* ===================== Activate block on click / focus ===================== */
-function registerActiveBlockHandlers() {
-  const root = document.getElementById('positions-root');
-  if (!root) return;
+<script>
+/* ===================== Astronomische Nacht ===================== */
+// Beginn und Ende (Sonne tiefer als -18°) zu Observatorium und Datum,
+// in der Zeitzone des Browsers (Cookie "tz"), sonst in der Ortszeit des Standorts.
+// Fehlen dem Standort die Koordinaten, zeigt die Seite die Warnung der API.
+// An #astro-night stehen Dauer (data-night-seconds), Beginn und Ende in ms seit 1970
+// (data-night-start, data-night-end) und die Zeitzone der Anzeige (data-night-tz); sie
+// fehlen, wenn die Nacht unbekannt ist. Jede Änderung meldet "astro-night-change"
+// (exposure-times.js).
+(function () {
+  const cell = document.getElementById('astro-night');
+  const text = document.getElementById('astro-night-text');
+  const warning = document.getElementById('astro-night-warning');
+  const dateInput = document.getElementById('{{ form.head.request_date.id }}');
+  const observatory = document.getElementById('observatory_select');
+  if (!cell || !text || !warning || !dateInput || !observatory) return;
+  let lastQuery = null;
 
-  // Klick irgendwo im Block -> aktiv
-  root.addEventListener('click', (e) => {
-    const block = e.target.closest('.position-block');
-    if (!block) return;
-    setActive(block);
-  });
-
-  // Tastatur-Fokus (tabindex ist schon gesetzt) -> aktiv
-  root.addEventListener('focusin', (e) => {
-    const block = e.target.closest('.position-block');
-    if (!block) return;
-    setActive(block);
-  });
-}
-
-/* ===================== Clone / Clear block ===================== */
-function deepCloneBlock(block) {
-  const clone = block.cloneNode(true);
-  const src = block.querySelectorAll('input, textarea, select');
-  const dst = clone.querySelectorAll('input, textarea, select');
-  src.forEach((s, i) => {
-    const d = dst[i]; if (!d) return;
-    if (s.type === 'checkbox' || s.type === 'radio') d.checked = s.checked;
-    else if (s.tagName.toLowerCase() === 'select') d.selectedIndex = s.selectedIndex;
-    else d.value = s.value;
-  });
-  return clone;
-}
-function clearBlockInputs(block) {
-  block.querySelectorAll('input, textarea').forEach(i => {
-    if (i.type === 'checkbox' || i.type === 'radio') i.checked = false;
-    else i.value = '';
-  });
-  block.querySelectorAll('select').forEach(s => s.selectedIndex = 0);
-}
-
-/* ===================== Move / Copy / Delete ===================== */
-function moveBlockUp(block) {
-  const prev = block.previousElementSibling;
-  if (prev && prev.classList.contains('position-block')) {
-    block.parentNode.insertBefore(block, prev);
-  }
-}
-function moveBlockDown(block) {
-  const next = block.nextElementSibling;
-  if (next && next.classList.contains('position-block')) {
-    block.parentNode.insertBefore(next, block);
-  }
-}
-function deleteBlock(block) {
-  const root = document.getElementById('positions-root');
-  const blocks = root.querySelectorAll('.position-block');
-  if (blocks.length <= 1) return;
-  const next = block.nextElementSibling || block.previousElementSibling;
-  block.remove();
-  if (next && next.classList.contains('position-block')) setActive(next);
-}
-
-/* ===================== Telescope -> Filtersets ===================== */
-function registerTelescopeBoxListeners(context = document) {
-  const selects = context.querySelectorAll('.telescope_box');
-  selects.forEach(select => {
-    if (select._telescopeChangeListener) {
-      select.removeEventListener('change', select._telescopeChangeListener);
+  // Nacht (Antwort der API) merken und melden; null vergisst sie
+  function setNight(night) {
+    const start = Date.parse(night?.start_utc || '');
+    const end = Date.parse(night?.end_utc || '');
+    const known = Number.isFinite(start) && Number.isFinite(end) && end > start;
+    for (const key of ['nightSeconds', 'nightStart', 'nightEnd', 'nightTz']) delete cell.dataset[key];
+    if (known) {
+      cell.dataset.nightSeconds = String(Math.round((end - start) / 1000));
+      cell.dataset.nightStart = String(start);
+      cell.dataset.nightEnd = String(end);
+      cell.dataset.nightTz = night.timezone || '';
     }
-    const listener = function() {
-      const block = this.closest('.position-block');
-      if (!block) return;
+    document.dispatchEvent(new Event('astro-night-change'));
+  }
 
-      // Block-weit: wir nehmen alle filterset_box im Block
-      const filtersetSelects = block.querySelectorAll('.filterset_box');
-      if (filtersetSelects.length === 0) return;
+  // Warnung anzeigen bzw. mit leerem Text ausblenden
+  function showWarning(message) {
+    warning.textContent = message || '';
+    warning.classList.toggle('d-none', !message);
+  }
 
-      fetch(document.getElementById('edit-pos-form').dataset.filtersetsUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRFToken': document.querySelector('meta[name="csrf-token"]').content
-        },
-        body: JSON.stringify({ telescope_id: this.value })
+  // Nacht zur aktuellen Auswahl laden und anzeigen
+  function updateAstroNight() {
+    if (!dateInput.value || !observatory.value) {
+      lastQuery = null;
+      text.textContent = 'Bitte Observatorium und Datum wählen';
+      showWarning(null);
+      setNight(null);
+      return;
+    }
+    const query = new URLSearchParams({ observatory_id: observatory.value, date: dateInput.value }).toString();
+    if (query === lastQuery) return;
+    lastQuery = query;
+    text.textContent = 'wird berechnet …';
+    showWarning(null);
+    setNight(null);
+    fetch(`${cell.dataset.url}?${query}`)
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(night => {
+        if (query !== lastQuery) return;  // inzwischen neue Auswahl
+        setNight(night.missing_coordinates ? null : night);
+        if (night.missing_coordinates) {
+          text.textContent = 'nicht berechenbar';
+          showWarning(night.warning);
+          return;
+        }
+        const zone = `${night.browser_time ? '' : 'Ortszeit '}(${night.timezone}, ${night.utc_offset})`;
+        if (night.start && night.end) {
+          text.textContent = `${night.start_date} ${night.start} bis ${night.end_date} ${night.end} ${zone}, Dauer ${night.duration} h`;
+        } else if (night.start) {
+          text.textContent = `ab ${night.start_date} ${night.start} ${zone}, Ende nach dem Mittag des Folgetags`;
+        } else {
+          text.textContent = 'in dieser Nacht wird die Sonne nicht tiefer als -18°';
+        }
       })
-      .then(r => r.json())
-      .then(options => {
-        // Wichtig: alle Selects in diesem Block updaten
-        filtersetSelects.forEach(filtersetSelect => {
-          filtersetSelect.innerHTML = '';
-          options.forEach(opt => {
-            const o = document.createElement('option');
-            o.value = opt.id;
-            o.textContent = opt.name;
-            filtersetSelect.appendChild(o);
-          });
-        });
+      .catch(() => {
+        if (query !== lastQuery) return;
+        lastQuery = null;
+        text.textContent = 'konnte nicht berechnet werden';
       });
-    };
-    select._telescopeChangeListener = listener;
-    select.addEventListener('change', listener);
-  });
-}
-
-/* ===================== Coord toggle + write target_coordinates ===================== */
-function clampCoordinateValue(input, min, max) {
-  if (!input || input.value === '') return;
-
-  const value = Number(input.value);
-  if (Number.isNaN(value)) {
-    input.value = '';
-    return;
   }
 
-  if (value < min) input.value = min;
-  if (value > max) input.value = max;
-}
-function pad2(v){ v=String(v??'').trim(); if(v==='') return '00'; return v.padStart(2,'0'); }
-function padSec(v){
-  if(v===''||v==null) return '00.00';
-  const n=Number(v); if(Number.isNaN(n)) return '00.00';
-  return n.toFixed(2).padStart(5,'0');
-}
-function updateTargetCoordinates(block) {
-  if (!block) return;
-  const h  = block.querySelector('.ra-h')?.value;
-  const m  = block.querySelector('.ra-m')?.value;
-  const s  = block.querySelector('.ra-s')?.value;
-
-  const sign = block.querySelector('.dec-sign')?.value || '+';
-  const d  = block.querySelector('.dec-d')?.value;
-  const dm = block.querySelector('.dec-m')?.value;
-  const ds = block.querySelector('.dec-s')?.value;
-
-  const anyRA  = (h || m || s);
-  const anyDec = (d || dm || ds);
-  if (!anyRA && !anyDec) return;
-
-  const ra  = `${pad2(h)}:${pad2(m)}:${padSec(s)}`;
-  const dec = `${sign}${pad2(d)}:${pad2(dm)}:${padSec(ds)}`;
-
-  const firstRow = block.querySelector('tbody.rows-body tr.pos-row');
-  const targetField = firstRow?.querySelector('input[name$="-target_coordinates"]');
-  if (targetField) targetField.value = `${ra} ${dec}`;
-}
-
-function parseTargetCoordinates(val) {
-  // erwartet: "HH:MM:SS.ss +DD:MM:SS.ss" (oder -DD...)
-  if (!val) return null;
-  const s = String(val).trim().replace(/\s+/g, ' ');
-  // erlaubt Sekunden mit/ohne Dezimalteil
-  const m = s.match(/^(\d{1,2}):(\d{1,2}):(\d{1,2}(?:\.\d+)?)\s*([+\-])\s*(\d{1,2}):(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/);
-  if (!m) return null;
-
-  return {
-    ra_h: m[1], ra_m: m[2], ra_s: m[3],
-    dec_sign: m[4],
-    dec_d: m[5], dec_m: m[6], dec_s: m[7],
-  };
-}
-
-function initCoordUIFromSaved(block) {
-  if (!block) return;
-
-  // 1) gespeicherten Wert aus dem WTForms-Feld holen (erste Zeile im Block)
-  const firstRow = block.querySelector('tbody.rows-body tr.pos-row');
-  const targetField = firstRow?.querySelector('input[name$="-target_coordinates"]');
-  const saved = targetField?.value?.trim();
-  if (!saved) return; // nichts gespeichert -> nichts initialisieren
-
-  // 2) parsen
-  const p = parseTargetCoordinates(saved);
-  if (!p) return;
-
-  // 3) UI-Felder setzen
-  const setVal = (sel, v) => {
-    const el = block.querySelector(sel);
-    if (el) el.value = v;
-  };
-
-  setVal('.ra-h', p.ra_h);
-  setVal('.ra-m', p.ra_m);
-  setVal('.ra-s', p.ra_s);
-  setVal('.dec-sign', p.dec_sign);
-  setVal('.dec-d', p.dec_d);
-  setVal('.dec-m', p.dec_m);
-  setVal('.dec-s', p.dec_s);
-
-  // 4) Toggle + Sichtbarkeit aktivieren
-  const toggle = block.querySelector('.coord-toggle');
-  const coords = block.querySelector('.coord-fields');
-  if (toggle) toggle.checked = true;
-  if (coords) coords.classList.remove('d-none');
-}
-
-function initAllBlocksCoordUI() {
-  document.querySelectorAll('#positions-root .position-block').forEach(block => {
-    initCoordUIFromSaved(block);
-  });
-}
-
-document.addEventListener('change', (e) => {
-  if (e.target.classList.contains('coord-toggle')) {
-    const block = e.target.closest('.position-block');
-    const coords = block?.querySelector('.coord-fields');
-    if (coords) coords.classList.toggle('d-none', !e.target.checked);
+  observatory.addEventListener('change', updateAstroNight);
+  // Der Kalender setzt das Datum ohne Ereignis
+  document.getElementById('calendar-container-modal')?.addEventListener('hidden.bs.modal', updateAstroNight);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', updateAstroNight);
+  } else {
+    updateAstroNight();
   }
-});
-document.addEventListener('input', (e) => {
-  const block = e.target.closest('.position-block');
-  if (!block) return;
-  if (e.target.classList.contains('ra-h')) {
-    clampCoordinateValue(e.target, 0, 23);
-  }
-
-  if (e.target.classList.contains('ra-m')) {
-    clampCoordinateValue(e.target, 0, 59);
-  }
-
-  if (e.target.classList.contains('ra-s')) {
-    clampCoordinateValue(e.target, 0, 59.999);
-  }
-
-  if (e.target.classList.contains('dec-d')) {
-    clampCoordinateValue(e.target, 0, 90);
-  }
-
-  if (e.target.classList.contains('dec-m')) {
-    clampCoordinateValue(e.target, 0, 59);
-  }
-
-  if (e.target.classList.contains('dec-s')) {
-    clampCoordinateValue(e.target, 0, 59.999);
-  }
-  if (
-    e.target.classList.contains('ra-h') ||
-    e.target.classList.contains('ra-m') ||
-    e.target.classList.contains('ra-s') ||
-    e.target.classList.contains('dec-sign') ||
-    e.target.classList.contains('dec-d') ||
-    e.target.classList.contains('dec-m') ||
-    e.target.classList.contains('dec-s')
-  ) {
-    updateTargetCoordinates(block);
-  }
-});
-
-/* ===================== Toolbar buttons ===================== */
-document.getElementById('move-up')?.addEventListener('click', () => {
-  const b = getActiveBlock(); if (!b) return;
-  moveBlockUp(b); setActive(b); renumberAllBlocks();
-});
-document.getElementById('move-down')?.addEventListener('click', () => {
-  const b = getActiveBlock(); if (!b) return;
-  moveBlockDown(b); setActive(b); renumberAllBlocks();
-});
-document.getElementById('copy-active')?.addEventListener('click', () => {
-  const b = getActiveBlock(); if (!b) return;
-  const clone = deepCloneBlock(b);
-  b.after(clone);
-  registerTelescopeBoxListeners(clone);
-  setActive(clone);
-  updateBlockMoveButtons();
-  renumberAllBlocks();
-  renumberRowsInAllBlocks();
-});
-document.getElementById('add-new')?.addEventListener('click', () => {
-  const tmpl = document.querySelector('#positions-root .position-block');
-  if (!tmpl) return;
-  const blank = tmpl.cloneNode(true);
-  const rows = blank.querySelectorAll('tbody.rows-body tr.pos-row');
-
-rows.forEach((row, index) => {
-  if (index > 0) {
-    row.remove();
-  }
-});
-  clearBlockInputs(blank);
-  document.getElementById('positions-root').appendChild(blank);
-  registerTelescopeBoxListeners(blank);
-  const telescopeSelect = blank.querySelector('.telescope_box');
-  if (telescopeSelect) telescopeSelect.dispatchEvent(new Event('change'));
-  setActive(blank);
-  renumberAllBlocks();
-  updateBlockMoveButtons();
-  renumberRowsInAllBlocks();
-});
-document.getElementById('delete-active')?.addEventListener('click', () => {
-  const b = getActiveBlock(); if (!b) return;
-  if (!confirm('Wirklich löschen?')) return;
-  deleteBlock(b);
-  renumberAllBlocks();
-  updateBlockMoveButtons();
-  renumberRowsInAllBlocks();
-});
-
-/* ===================== Init ===================== */
-window.addEventListener('DOMContentLoaded', () => {
-  toggleExpertFields();
-  registerTelescopeBoxListeners();
-
-  // >>> KORREKTUR: Active-Block-Handler registrieren <<<
-  registerActiveBlockHandlers();
-
-  setActive(getActiveBlock());
-  renumberAllBlocks();
-  updateBlockMoveButtons();
-  renumberRowsInAllBlocks();
-
-    // >>> gespeicherte Koordinaten in Felder zurückschreiben <<<
-  initAllBlocksCoordUI();
-
-  // Vor jedem Submit: data-index + rowInBlock sicherstellen
-  document.addEventListener('submit', () => {
-    renumberAllBlocks();
-    renumberRowsInAllBlocks();
-  }, true);
-
-  const expertSwitch = document.getElementById('expert_switch');
-  if (expertSwitch) expertSwitch.addEventListener('change', toggleExpertFields);
-});
-</script>
-
-<script>
-function renumberRowsInAllBlocks() {
-  document.querySelectorAll('#positions-root .position-block').forEach(block => {
-    const rows = block.querySelectorAll('tbody.rows-body tr.pos-row');
-    const show = rows.length >= 2;    
-    rows.forEach((row, i) => {
-      row.dataset.rowInBlock = String(i + 1); // 1..n
-      const moveUp = row.querySelector('[data-row-move="up"]');
-      const moveDown = row.querySelector('[data-row-move="down"]');
-      const deleteRow = row.querySelector('[data-row-delete]');
-
-      if (moveUp) moveUp.style.display = show ? '' : 'none';
-      if (moveDown) moveDown.style.display = show ? '' : 'none';   
-      if (deleteRow) deleteRow.style.display = show ? '' : 'none';   
-    });
-  });
-}
-</script>
-
-<script>
-(function () {
-  function clearRow(row) {
-    row.querySelectorAll('input, select, textarea').forEach(el => {
-      if (el.type === 'checkbox' || el.type === 'radio') el.checked = false;
-      else if (el.tagName === 'SELECT') el.selectedIndex = 0;
-      else el.value = '';
-    });
-  }
-
-  document.addEventListener('click', function (e) {
-    const btn = e.target.closest('button');
-    if (!btn) return;
-
-    const isRowBtn =
-      btn.hasAttribute('data-row-add') ||
-      btn.hasAttribute('data-row-copy') ||
-      btn.hasAttribute('data-row-delete') ||
-      btn.hasAttribute('data-row-move');
-
-    if (!isRowBtn) return;
-
-    const row = btn.closest('tr');
-    const tbody = btn.closest('tbody');
-    if (!row || !tbody) return;
-
-    // COPY
-    if (btn.hasAttribute('data-row-copy')) {
-      const clone = deepCloneBlock(row);
-      row.after(clone);
-      renumberRowsInAllBlocks();
-      return;
-    }
-
-    // DELETE
-    if (btn.hasAttribute('data-row-delete')) {
-      const rows = tbody.querySelectorAll('tr');
-      if (rows.length <= 1) return;
-      row.remove();
-      renumberRowsInAllBlocks();
-      return;
-    }
-
-    // MOVE
-    const mv = btn.getAttribute('data-row-move');
-    if (mv === 'up') {
-      const prev = row.previousElementSibling;
-      if (prev) tbody.insertBefore(row, prev);
-      renumberRowsInAllBlocks();
-      return;
-    }
-    if (mv === 'down') {
-      const next = row.nextElementSibling;
-      if (next) tbody.insertBefore(next, row);
-      renumberRowsInAllBlocks();
-      return;
-    }
-
-    // ADD
-    if (btn.hasAttribute('data-row-add')) {
-      const last = tbody.querySelector('tr:last-child');
-      if (!last) return;
-      const clone = last.cloneNode(true);
-      clearRow(clone);
-      tbody.appendChild(clone);
-      renumberRowsInAllBlocks();
-      return;
-    }
-  });
 })();
 </script>
 
-<script>
-(function () {
-  function fieldKeyFromName(name) {
-    const m = String(name || '').match(/^positions-\d+-(.+)$/);
-    return m ? m[1] : null;
-  }
-
-  function addHidden(container, name, value) {
-    const inp = document.createElement('input');
-    inp.type = 'hidden';
-    inp.name = name;
-    inp.value = value ?? '';
-    container.appendChild(inp);
-  }
-
-  function readValue(el) {
-    if (!el) return '';
-    if (el.type === 'checkbox') return el.checked ? 'y' : '';
-    return el.value ?? '';
-  }
-
-  function flattenAllBlocksToHidden() {
-    const form = document.getElementById('edit-pos-form');
-    if (!form) return;
-
-    const hidden = document.getElementById('flatten-hidden');
-    if (!hidden) return;
-
-    hidden.innerHTML = '';
-
-    const blocks = document.querySelectorAll('#positions-root .position-block');
-    let globalIdx = 0;
-
-    blocks.forEach((block, blockIdx) => {
-      const telSel = block.querySelector('select.telescope_box');
-      const targetInp = block.querySelector('.target_input') || block.querySelector('input[name$="-target"]');
-
-      const telescopeVal = readValue(telSel);
-      const targetVal = readValue(targetInp);
-
-      // block_no in DB ist INTEGER NOT NULL (Default 1) -> wir schicken 1..n
-      const idx0 = Number(block.dataset.index ?? blockIdx) || 0;
-      const blockNo = idx0 + 1;
-
-      const rows = block.querySelectorAll('tbody.rows-body tr.pos-row');
-
-      rows.forEach((row, rowIdx) => {
-        // row_in_block in DB ist INTEGER NOT NULL (Default 1) -> wir schicken 1..n
-        const rowInBlock = Number(row.dataset.rowInBlock ?? row.dataset.rowInblock ?? (rowIdx + 1)) || (rowIdx + 1);
-
-        const controls = row.querySelectorAll('input[name], select[name], textarea[name]');
-
-        // telescope/target pro Zeile mitschicken
-        addHidden(hidden, `positions-${globalIdx}-telescope_id`, telescopeVal);
-        addHidden(hidden, `positions-${globalIdx}-target`, targetVal);
-
-        // <<< WICHTIG: Block/Row für UI-Rekonstruktion >>>
-        addHidden(hidden, `positions-${globalIdx}-block_no`, String(blockNo));
-        addHidden(hidden, `positions-${globalIdx}-row_in_block`, String(rowInBlock));
-
-        controls.forEach((el) => {
-          const key = fieldKeyFromName(el.name);
-          if (!key) return;
-          if (key === 'telescope_id' || key === 'target') return;
-          if (key === 'block_no' || key === 'row_in_block') return; // doppelt vermeiden (falls irgendwann gerendert)
-          addHidden(hidden, `positions-${globalIdx}-${key}`, readValue(el));
-        });
-
-        globalIdx += 1;
-      });
-    });
-
-    // Original positions-* deaktivieren
-    document.querySelectorAll('#positions-root input[name^="positions-"], #positions-root select[name^="positions-"], #positions-root textarea[name^="positions-"]')
-      .forEach(el => { el.disabled = true; });
-
-    // Header telescope/target wieder aktivieren
-    document.querySelectorAll('#positions-root select.telescope_box, #positions-root .target_input, #positions-root input[name$="-target"]')
-      .forEach(el => { el.disabled = false; });
-  }
-
-  document.addEventListener('DOMContentLoaded', () => {
-    const form = document.getElementById('edit-pos-form');
-    if (!form) return;
-
-    form.addEventListener('submit', () => {
-      renumberAllBlocks();
-      renumberRowsInAllBlocks();
-      flattenAllBlocksToHidden();
-    }, true);
-  });
-})();
-</script>
+<script src="{{ url_for('static', filename='edit-pos.js') }}"></script>
+<script src="{{ url_for('static', filename='target-autocomplete.js') }}"></script>
+<script src="{{ url_for('static', filename='target-visibility.js') }}"></script>
+{# Ablauf der Nacht: Berechnung und Anzeige (auch für andere Ansichten), dann das Formular #}
+<script src="{{ url_for('static', filename='schedule.js') }}"></script>
+<script src="{{ url_for('static', filename='schedule-view.js') }}"></script>
+<script src="{{ url_for('static', filename='exposure-times.js') }}"></script>
 
 {% endblock content %}

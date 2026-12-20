@@ -1,3 +1,5 @@
+import logging
+
 from flask_login import current_user
 from datetime import date, datetime, timedelta, time
 import uuid
@@ -8,26 +10,12 @@ import re
 from webapp import db
 from .constants import ORDER_STATUS_CREATED, ORDER_STATUS_WAITING, USER_ROLE_ADMIN
 from webapp.model.db import UserPreferences, ObservatoryReservation, Observatory
-from webapp.model.db import User
+from webapp.model.db import User, Filterset
+from webapp.model.db import User, ObservationRequest
 from .orderform import telescope_query, filterset_query
+from .coordinates import coordinate_parts, format_coordinates, resolve_coordinates, strip_marker
 
-# --------------------------------------------------------------------------
-#  Umformung von dezimal Koordinaten in die Stunden / Minuten und Winkelgrad
-# --------------------------------------------------------------------------
-def deg_to_hms(ra_deg):
-    hours = ra_deg / 15
-    h = int(hours)
-    m = int((hours - h) * 60)
-    s = (hours - h - m/60) * 3600
-    return f"{h:02d}:{m:02d}:{s:06.3f}"
-
-def deg_to_dms(dec_deg):
-    sign = '+' if dec_deg >= 0 else '-'
-    dec_deg = abs(dec_deg)
-    d = int(dec_deg)
-    m = int((dec_deg - d) * 60)
-    s = (dec_deg - d - m/60) * 3600
-    return f"{sign}{d:02d}:{m:02d}:{s:05.2f}"
+log = logging.getLogger(__name__)
 
 # --------------------------------------------------------------------------
 # Neuen Antrags-Positionssarz mit Defaultwerten initialisieren
@@ -104,7 +92,9 @@ def copy_order_service(order_id):
         db.session.commit()
     except Exception as e:
         db.session.rollback()
-        return 1, f'Es ist ein Fehler aufgetreten:\n{e}.\nBitte melden Sie sich beim Systemadministrator.'
+        reference = error_reference()
+        log.exception('[%s] Antrag %s konnte nicht kopiert werden', reference, order_id)
+        return 1, error_message('Der Antrag konnte nicht kopiert werden', reference)
     return 0, "Antrag \nerfolgreich\n kopiert."
 
 
@@ -123,29 +113,83 @@ def delete_order_service(order_id):
         db.session.commit()
     except Exception as e:
         db.session.rollback()
-        return 1, f'Es ist ein Fehler aufgetreten:\n{e}.\nBitte melden Sie sich beim Systemadministrator.'
+        reference = error_reference()
+        log.exception('[%s] Antrag %s konnte nicht gelöscht werden', reference, order_id)
+        return 1, error_message('Der Antrag konnte nicht gelöscht werden', reference)
     return 0, "Antrag \nerfolgreich\n gelöscht."
 
 # --------------------------------------------------------------------------
 # Suche nach Objekt in Katalogen, Rückgabe des gefundenen Datensatzes
 # --------------------------------------------------------------------------
 
+def catalogue_search_key(sky_object):
+    """Normalise an object name for the catalogue search.
+
+    Upper case, without blanks or separators and without leading zeros of
+    the number: ``'ngc 0224'`` -> ``'NGC224'``, ``'Sh2-155'`` -> ``'SH2155'``.
+
+    Parameters
+    ----------
+    sky_object : str or None
+        Name as entered by the user.
+
+    Returns
+    -------
+    str
+        Normalised name, compared with ``_normalised_catalogue_name``.
+    """
+    key = re.sub(r'[\W_]', '', sky_object or '', flags=re.UNICODE).upper()
+    return re.sub(r'(?<=[A-Z])0+(?=\d)', '', key)
+
+
+def _normalised_catalogue_name():
+    """SQL expression of ``Catalogue.name`` in the form of ``catalogue_search_key``."""
+    return func.replace(
+        func.replace(
+            func.replace(func.upper(Catalogue.name), '-', ''),
+            ' ',
+            ''
+        ),
+        '.',
+        ''
+    )
+
+
 def catalogue_query(sky_object):
-    norm_name = re.sub(r'[\W]', '', sky_object, flags=re.UNICODE).upper()
+    """Return the catalogue entry whose name matches exactly, or ``None``."""
+    norm_name = catalogue_search_key(sky_object)
+    if not norm_name:
+        return None
+    return Catalogue.query.filter(_normalised_catalogue_name() == norm_name).first()
+
+
+def catalogue_search(sky_object, limit=10):
+    """Return catalogue entries whose name starts with the input.
+
+    Used for the completion while typing. Shorter names come first, so that
+    ``M1`` lists ``M 1`` before ``M 101``.
+
+    Parameters
+    ----------
+    sky_object : str
+        Beginning of the name as entered by the user.
+    limit : int, optional
+        Maximum number of entries, default 10.
+
+    Returns
+    -------
+    list of Catalogue
+        Empty for an empty input.
+    """
+    norm_name = catalogue_search_key(sky_object)
+    if not norm_name:
+        return []
     return (
         Catalogue.query
-        .filter(
-            func.replace(
-                func.replace(
-                    func.replace(func.upper(Catalogue.name), '-', ''),
-                    ' ',
-                    ''
-                ),
-                '.',
-                ''
-            ) == norm_name
-        )
-        .first()
+        .filter(_normalised_catalogue_name().like(norm_name + '%'))
+        .order_by(func.length(Catalogue.name), Catalogue.name)
+        .limit(limit)
+        .all()
     )
 
 # ------------------------------------------------------------------------------------------------------
@@ -165,11 +209,12 @@ def resolve_coordinates_service( orderpositions ):
             if coordinates:
 # Mit Astropy
 #                item.target_coordinates.data = SkyCoord(ra=coordinates.ra * u.degree, dec=coordinates.dec * u.degree)
-                item.target_coordinates.data = deg_to_hms(coordinates.ra) + ' ' + deg_to_dms(coordinates.dec)
+                item.target_coordinates.data = format_coordinates(coordinates.ra, coordinates.dec)
                 resolved += 1
             else:
                 ambigious += 1
-                item.target_coordinates.data = '???'
+                # keine Platzhalter wie '???' speichern: unbekannte Koordinaten bleiben leer
+                item.target_coordinates.data = ''
 
     return orderpositions, count, resolved, ambigious
 
@@ -201,7 +246,10 @@ def set_user_preference_service(user_id, key, value):
         db.session.commit()
     except Exception as e:
         db.session.rollback()
-        return 1, f'Es ist ein Fehler aufgetreten:\n{e}.\nBitte melden Sie sich beim Systemadministrator.'
+        reference = error_reference()
+        log.exception('[%s] Benutzereinstellung %s von Benutzer %s konnte nicht gespeichert werden',
+                      reference, key, user_id)
+        return 1, error_message('Die Einstellung konnte nicht gespeichert werden', reference)
     return 0, None
 
 
@@ -285,11 +333,23 @@ def moon_phases(year, month):
 # vorgegebenen Monat darstellt.
 # ------------------------------------------------------------------------------------------------------
 
-def calendar_service(year, month):
-    reservations = ObservatoryReservation.query.filter(
+def calendar_service(year, month, observatory_id=None):
+    """Collect the reserved days and moon phases of one month.
+
+    :param year: year of the month to show.
+    :param month: month to show, 1-12.
+    :param observatory_id: only count reservations of this observatory;
+        ``None`` counts the reservations of all observatories.
+    :return: tuple of the month calendar, planned and approved days and the
+        days of the eight moon phases.
+    """
+    query = ObservatoryReservation.query.filter(
         db.extract('year', ObservatoryReservation.date) == year,
         db.extract('month', ObservatoryReservation.date) == month,
-    ).all()
+    )
+    if observatory_id is not None:
+        query = query.filter(ObservatoryReservation.observatory_id == observatory_id)
+    reservations = query.all()
     approved_days = set()
     planned_days = set()
     # gebuchte Tage
@@ -307,6 +367,47 @@ def calendar_service(year, month):
     return (cal, planned_days, approved_days,
             new_moon_days, phase1_moon_days, phase2_moon_days, phase3_moon_days,
             full_moon_days, phase5_moon_days, phase6_moon_days, phase7_moon_days)
+
+
+
+def calendar_day_service(day, observatory_id=None):
+    """Collect the occupancy details of one calendar day.
+
+    Uses the same rule as ``calendar_service``: expired reservations do not
+    count.
+
+    :param day: the ``date`` to look at.
+    :param observatory_id: only look at this observatory; ``None`` looks at
+        all observatories.
+    :return: list of dicts (sorted by observatory name) with the keys
+        ``observatory`` (name), ``owner`` and ``poweruser`` (display names or
+        ``None``), ``objects`` (target names without duplicates and empty
+        entries) and ``remark``.
+    """
+    query = ObservatoryReservation.query.filter(
+        ObservatoryReservation.date >= datetime.combine(day, time.min),
+        ObservatoryReservation.date < datetime.combine(day + timedelta(days=1), time.min),
+    )
+    if observatory_id is not None:
+        query = query.filter(ObservatoryReservation.observatory_id == observatory_id)
+    entries = []
+    for reservation in query.all():
+        if reservation.is_expired():
+            continue
+        order = db.session.get(ObservationRequest, reservation.observation_request_id)
+        if order is None:
+            continue
+        owner = db.session.get(User, order.user_id)
+        poweruser = db.session.get(User, order.request_poweruser_id) if order.request_poweruser_id else None
+        targets = [(pos.target or "").strip() for pos in order.positions]
+        entries.append({
+            "observatory": db.session.get(Observatory, reservation.observatory_id).name,
+            "owner": owner.display_name() if owner else None,
+            "poweruser": poweruser.display_name() if poweruser else None,
+            "objects": list(dict.fromkeys(t for t in targets if t)),
+            "remark": order.remark,
+        })
+    return sorted(entries, key=lambda e: e["observatory"])
 
 
 
@@ -334,31 +435,72 @@ def default_positions(observatory_id):
     return position_items
 
 
+def filterset_quantities():
+    """Return the number of filters of every filter set.
+
+    Used by ``exposure-times.js`` to calculate the time of each row and the
+    total time of each block.
+
+    Returns
+    -------
+    dict
+        ``{filterset_id: quantity}``; ``quantity`` is at least 1.
+    """
+    return {fs.id: max(fs.quantity or 1, 1) for fs in Filterset.query.all()}
+
+
 def position_data(position_items):
     """Convert positions into the data dicts of ``form.positions``.
 
-    :param position_items: iterable of ``ObservationRequestPosition``.
-    :return: list of dicts for ``form.process(data={"positions": ...})``.
+    The coordinates come from ``ra_deg``/``dec_deg``; positions saved before
+    these columns existed fall back to ``target_coordinates`` and
+    ``ra_h`` … ``dec_s``.
+
+    Parameters
+    ----------
+    position_items : iterable of ObservationRequestPosition
+        The positions to convert.
+
+    Returns
+    -------
+    list of dict
+        Data for ``form.process(data={"positions": ...})``.
     """
-    return [
-        {
-            "telescope_id": pos.telescope_id,
-            "target": pos.target,
-            "filterset_id": pos.filterset_id,
-            "target_objecttype": pos.target_objecttype,
-            "target_coordinates": pos.target_coordinates,
-            "target_coordinates_lock": pos.target_coordinates_lock != "0",
-            "exposure_count": pos.exposure_count,
-            "exposure_time": pos.exposure_time,
-            "mosaic": bool(getattr(pos, "mosaic", False)),
-            "exposure_starttime": pos.exposure_starttime,
-            "exposure_gain": pos.exposure_gain,
-            "exposure_offset": pos.exposure_offset,
-            "exposure_dither": pos.exposure_dither,
-            "exposure_focus": pos.exposure_focus,
+    return [_position_dict(pos) for pos in position_items]
+
+
+def _position_dict(pos):
+    """Return the form data of one position, see ``position_data``."""
+    if pos.ra_deg is not None and pos.dec_deg is not None:
+        coordinates = {
+            "target_coordinates": format_coordinates(pos.ra_deg, pos.dec_deg),
+            **coordinate_parts(pos.ra_deg, pos.dec_deg),
         }
-        for pos in position_items
-    ]
+    else:
+        coordinates = {
+            "target_coordinates": pos.target_coordinates,
+            "ra_h": pos.ra_h, "ra_m": pos.ra_m, "ra_s": pos.ra_s,
+            "dec_sign": pos.dec_sign, "dec_d": pos.dec_d, "dec_m": pos.dec_m, "dec_s": pos.dec_s,
+        }
+    return {
+        "telescope_id": pos.telescope_id,
+        "target": pos.target,
+        "filterset_id": pos.filterset_id,
+        "target_objecttype": pos.target_objecttype,
+        **coordinates,
+        "target_coordinates_lock": pos.target_coordinates_lock != "0",
+        # nur zur Anzeige (Haken "Eigene Koordinaten"); beim Speichern neu bestimmt
+        "coordinate_source": pos.coordinate_source,
+        "exposure_count": pos.exposure_count,
+        "exposure_time": pos.exposure_time,
+        "mosaic": bool(getattr(pos, "mosaic", False)),
+        "mosaic_panel": pos.mosaic_panel,
+        "exposure_starttime": pos.exposure_starttime,
+        "exposure_gain": pos.exposure_gain,
+        "exposure_offset": pos.exposure_offset,
+        "exposure_dither": pos.exposure_dither,
+        "exposure_focus": pos.exposure_focus,
+    }
 
 
 def group_blocks(block_numbers):
@@ -439,21 +581,79 @@ def apply_head(order_head, head_form):
     order_head.remark = head_form.remark.data
 
 
+def is_mosaic(mosaic, mosaic_panel):
+    """Tell whether a position is a mosaic: checkbox set or panel number > 0."""
+    return bool(mosaic) or (mosaic_panel or 0) > 0
+
+
+def block_mosaic(position_forms, block_numbers):
+    """Determine mosaic and panel number of each block from its rows.
+
+    A block is a mosaic if one of its rows has ``mosaic`` or a panel number
+    > 0; the panel number is the first one > 0 of its rows.
+
+    Parameters
+    ----------
+    position_forms : iterable of Form
+        Subforms of the positions (``form.positions``).
+    block_numbers : iterable of int
+        Block number of each position, same order.
+
+    Returns
+    -------
+    dict
+        Block number -> ``(mosaic, mosaic_panel)``; panel ``None`` if no
+        number > 0 is given.
+    """
+    result = {}
+    for pos_form, block_no in zip(position_forms, block_numbers):
+        mosaic, panel = result.get(block_no, (False, None))
+        row_panel = pos_form.mosaic_panel.data
+        if panel is None and (row_panel or 0) > 0:
+            panel = row_panel
+        result[block_no] = (mosaic or is_mosaic(pos_form.mosaic.data, row_panel), panel)
+    return result
+
+
 def save_positions_service(form, order_id, form_data):
     """Replace the positions of an order with the posted ones.
 
     Adds the new positions to the session but does not commit.
 
-    :param form: ``ObservationRequestPositionsForm`` with the posted positions.
-    :param order_id: id of the order the positions belong to.
-    :param form_data: posted form data, usually ``request.form``; provides
-        ``block_no`` and ``row_in_block`` of each position.
+    The coordinates are stored as ``ra_deg``/``dec_deg`` with their
+    ``coordinate_source``, determined here and not taken from the browser
+    (see ``coordinates.resolve_coordinates``): catalogue coordinates, also
+    when the requester entered exactly them, give ``openngc``, other entered
+    coordinates ``user``, and without both nothing is stored. Until the old
+    columns are removed, ``target_coordinates`` and ``ra_h`` … ``dec_s`` are
+    written from the same values; ``target_coordinates_lock`` is stored as
+    posted.
+
+    Parameters
+    ----------
+    form : ObservationRequestPositionsForm
+        Form with the posted positions.
+    order_id : int
+        Id of the order the positions belong to.
+    form_data : werkzeug.datastructures.MultiDict
+        Posted form data, usually ``request.form``; provides ``block_no`` and
+        ``row_in_block`` of each position.
     """
     ObservationRequestPosition.query.filter_by(observation_request_id=order_id).delete()
 
     block_numbers = posted_block_numbers(form_data, len(form.positions))
+    mosaic_of_block = block_mosaic(form.positions, block_numbers)
+    catalogue_entries = {}  # Objektname -> Katalogeintrag; alle Zeilen eines Blocks teilen ihn
     for idx, pos_form in enumerate(form.positions):
+        mosaic, mosaic_panel = mosaic_of_block[block_numbers[idx]]
         row_in_block = _posted_int(form_data, f"positions-{idx}-row_in_block")
+
+        # "(*)" zeigt das Formular nur an (eigene Koordinaten); gespeichert wird der Name ohne
+        target = strip_marker(pos_form.target.data)
+        if target not in catalogue_entries:
+            catalogue_entries[target] = catalogue_query(target or '')
+        ra_deg, dec_deg, coordinate_source = resolve_coordinates(
+            pos_form.target_coordinates.data, catalogue_entries[target])
 
         # target_coordinates_lock: DB ist VARCHAR(1)
         # -> konsistent als "0"/"1" speichern, damit GET ( != "0") stimmt
@@ -470,14 +670,21 @@ def save_positions_service(form, order_id, form_data):
                 row_in_block=row_in_block,
                 observation_request_id=order_id,
                 telescope_id=pos_form.telescope_id.data,
-                target=pos_form.target.data,
+                target=target,
                 filterset_id=pos_form.filterset_id.data,
                 target_objecttype=pos_form.target_objecttype.data,
-                target_coordinates=pos_form.target_coordinates.data,
+                ra_deg=ra_deg,
+                dec_deg=dec_deg,
+                coordinate_source=coordinate_source,
+                # alte Spalten aus denselben Werten, bis sie entfernt werden
+                target_coordinates=format_coordinates(ra_deg, dec_deg),
                 target_coordinates_lock=lock_db,
+                **coordinate_parts(ra_deg, dec_deg),
                 exposure_count=pos_form.exposure_count.data,
                 exposure_time=pos_form.exposure_time.data,
-                mosaic=bool(pos_form.mosaic.data),
+                # Mosaik und Panel gelten für den ganzen Block
+                mosaic=mosaic,
+                mosaic_panel=mosaic_panel,
                 exposure_starttime=pos_form.exposure_starttime.data,
                 exposure_gain=pos_form.exposure_gain.data,
                 exposure_offset=pos_form.exposure_offset.data,
@@ -545,8 +752,15 @@ def order_form_errors(form):
     The form is not validated with WTForms, so missing values would only show
     up as database errors when saving.
 
-    :param form: ``ObservationRequestPositionsForm`` with the posted data.
-    :return: list of messages for the user; empty if the order can be saved.
+    Parameters
+    ----------
+    form : ObservationRequestPositionsForm
+        Form with the posted data.
+
+    Returns
+    -------
+    list of str
+        Messages for the user; empty if the order can be saved.
     """
     errors = []
     if not form.head.request_date.data:
@@ -557,6 +771,9 @@ def order_form_errors(form):
         errors.append("Bitte wähle ein Observatorium aus.")
     if any(not pos_form.telescope_id.data for pos_form in form.positions):
         errors.append("Bitte wähle in jeder Aufnahmezeile ein Teleskop aus.")
+    # Objektname ist Pflicht; Katalogtreffer und Koordinaten sind es nicht
+    if any(not (strip_marker(pos_form.target.data) or "").strip() for pos_form in form.positions):
+        errors.append("Bitte gib in jedem Block einen Objektnamen an.")
     return errors
 
 
@@ -565,6 +782,7 @@ SAVE_FAILED_MESSAGE = (
     "{what} konnte nicht gespeichert werden (Fehler-Referenz {reference}). "
     "Bitte versuche es erneut oder wende dich mit dieser Referenz an den Administrator."
 )
+ERROR_MESSAGE = "{text} (Fehler-Referenz {reference}). Bitte wende dich mit dieser Referenz an den Administrator."
 
 
 def error_reference():
@@ -585,6 +803,19 @@ def save_failed_message(what, reference):
     return SAVE_FAILED_MESSAGE.format(what=what, reference=reference)
 
 
+def error_message(text, reference):
+    """Build a message for an unexpected error: what failed plus the error reference.
+
+    The exception text itself is never shown to the user; it goes to the log
+    together with the same reference.
+
+    :param text: what failed, e.g. ``"Der Antrag konnte nicht gelöscht werden"``.
+    :param reference: value of :func:`error_reference`, also written to the log.
+    :return: message for ``flash()`` or a JSON error.
+    """
+    return ERROR_MESSAGE.format(text=text, reference=reference)
+
+
 def reservation_error_message(exc, requested_date, reference):
     """Explain why committing a reservation failed.
 
@@ -601,10 +832,10 @@ def reservation_error_message(exc, requested_date, reference):
 def prepare_reservation_service(order_head):
     """Create or update the reservation of an order for its requested date.
 
-    Each date can be reserved only once (``observatory_reservation.date`` is
-    unique). A reservation of another order for the same date blocks it as
-    long as it is valid; an expired one is deleted, because the calendar
-    already shows its date as free.
+    Each date can be reserved only once per observatory (unique constraint on
+    ``observatory_id`` and ``date``). A reservation of another order for the
+    same date and observatory blocks it as long as it is valid; an expired one
+    is deleted, because the calendar already shows its date as free.
 
     Adds the reservation to the session but does not commit.
 
@@ -624,13 +855,14 @@ def prepare_reservation_service(order_head):
     day = reservation_date.date() if isinstance(reservation_date, datetime) else reservation_date
     other = ObservatoryReservation.query.filter(
         ObservatoryReservation.date == datetime.combine(day, time.min),
+        ObservatoryReservation.observatory_id == observatory.id,
         ObservatoryReservation.observation_request_id != order_head.id,
     ).first()
     if other is not None:
         if not other.is_expired():
             return None, DATE_TAKEN_MESSAGE.format(date=day.strftime('%d.%m.%Y'))
         db.session.delete(other)
-        db.session.flush()  # free the unique date before the new row is written
+        db.session.flush()  # free the date before the new row is written
 
     reservation = ObservatoryReservation.query.filter_by(observation_request_id=order_head.id).first()
     if reservation is None:

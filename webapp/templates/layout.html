@@ -10,8 +10,7 @@
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='bootstrap-icons/font/bootstrap-icons.css') }}">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <script defer src="{{ url_for('static', filename='htmx-2.0.3.min.js') }}"></script>
-    <script defer src="{{ url_for('static', filename='jquery-3.2.1.slim.min.js') }}" integrity="sha384-KJ3o2DKtIkvYIK3UENzmM7KCkRr/rE9/Qpg6aAZGJwFDMVNA/GpGFF93hXpG5KkN" crossorigin="anonymous"></script>
+    <script defer src="{{ url_for('static', filename='htmx.min.js') }}"></script>
     <script defer src="{{ url_for('static', filename='bootstrap.bundle.min.js') }}"></script>
     <!-- our styles and scripts -->
     <script defer src="{{ url_for('static', filename='darkmode.js') }}"></script>
@@ -22,6 +21,16 @@
                 event.detail.headers["X-CSRFToken"] = token.content;
             }
         });
+        // Zeitzone des Browsers (z. B. "Europe/Berlin") für den Server ins Cookie "tz";
+        // der Server rechnet angezeigte Zeiten damit um
+        (function () {
+            var tz;
+            try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) { return; }
+            if (!tz || !/^[A-Za-z0-9_+\-\/]+$/.test(tz)) return;
+            if (document.cookie.split("; ").indexOf("tz=" + tz) !== -1) return;
+            document.cookie = "tz=" + tz + "; path=/; max-age=31536000; SameSite=Lax"
+                + (location.protocol === "https:" ? "; Secure" : "");
+        })();
 
         // Date picker: tell the server which date is selected right now, so that it
         // opens in that month and highlights the day. The URL of the "Kalender" button
@@ -32,6 +41,12 @@
             var input = targetId && document.getElementById(targetId);
             if (input && input.value) {
                 event.detail.parameters["selected"] = input.value;
+            }
+            // Reservations are per observatory: show the calendar of the chosen one,
+            // or of all observatories ("0") while none is chosen.
+            var observatory = document.getElementById("observatory_select");
+            if (observatory) {
+                event.detail.parameters["observatory_id"] = observatory.value || "0";
             }
         });
     </script>

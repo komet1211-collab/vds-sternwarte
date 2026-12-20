@@ -1,4 +1,18 @@
 <h2>{{month_name[month-1]}} {{year}}</h2>
+{# Sternwarte wählen: nur im Belegungskalender; im Date-Picker gilt die Auswahl im Antrag #}
+{% if not picker and observatories|length > 1 %}
+<select id="observatory_select" name="observatory_id" class="form-select w-auto mb-2"
+        aria-label="Observatorium"
+        hx-get="{{ url_for('orders.show_calendar', year=year, month=month) }}"
+        hx-target="#calendar-container-modal .modal-body"
+        hx-swap="innerHTML"
+        hx-trigger="change">
+  {% for observatory in observatories %}
+  <option value="{{ observatory.id }}" {% if observatory.id == observatory_id %}selected{% endif %}>{{ observatory.name }}</option>
+  {% endfor %}
+  <option value="0" {% if observatory_id == 0 %}selected{% endif %}>Alle Observatorien</option>
+</select>
+{% endif %}
 <div id="calendar-container">
 
 <table class="table calendar-table">
@@ -36,6 +50,14 @@
                   {% else %} class="table-light"
                   {% endif %}
                 {% endif %}
+          {% endif %}
+          {# Popup mit Antragsdetails: erst beim Überfahren (bzw. Antippen) laden, Anzeige per CSS #}
+          {% if day in approved_days or day in planned_days %}
+              data-has-popup
+              hx-get="{{ url_for('orders.calendar_day', day='%04d-%02d-%02d'|format(year, month, day), observatory_id=observatory_id) }}"
+              hx-trigger="mouseenter once delay:200ms, click once"
+              hx-target="find .day-popup"
+              hx-swap="innerHTML"
           {% endif %} >
             <table style="border:none;"><tr style="border:none;"><td style="border:none;">
           {% if day in new_moon_days %}&#x1F311;{% endif %}
@@ -52,6 +74,9 @@
           {% if day in approved_days %}<span title="reserviert"></span>{% endif %}
           {% if day in planned_days %}<span title="geplant"></span>{% endif %}
             </tr></table>
+          {% if day in approved_days or day in planned_days %}
+            <div class="day-popup {{ 'day-popup-left' if loop.index >= 5 }} bg-body text-body border rounded shadow p-2 small text-start">Lade …</div>
+          {% endif %}
         </td>
         {% endif %}
       {% endfor %}

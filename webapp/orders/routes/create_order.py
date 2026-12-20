@@ -4,17 +4,20 @@ Routes::
 
     POST  /actionhandler  actionhandler()  -> edit_order_pos.html or redirect
 """
-from flask import render_template, url_for, flash, redirect, request, abort, current_app
+import logging
+
+from flask import render_template, url_for, flash, redirect, request, abort
 from flask_login import current_user, login_required
 
 from webapp import db
 from webapp.model.db import ObservationRequest
 from webapp.orders import orders  # blueprint object
 from webapp.orders.orderform import ObservationRequestPositionsForm
-from webapp.orders.constants import ORDER_STATUS_CREATED, ORDER_STATUS_WAITING
+from webapp.orders.constants import ORDER_STATUS_CREATED, ORDER_STATUS_WAITING, USER_ROLE_USER
 from webapp.orders.orderservices import (
     get_user_preference_service,
     default_positions,
+    filterset_quantities,
     position_data,
     group_blocks,
     posted_block_numbers,
@@ -30,13 +33,15 @@ from webapp.orders.orderservices import (
 )
 from webapp.users.utils import role_required
 
+log = logging.getLogger(__name__)
+
 
 # --------------------------------------------------------------------
 # Beobachtungsantrag erstellen, abschicken, sichern oder anzeigen
 # --------------------------------------------------------------------
 @orders.route("/actionhandler", methods=["POST"])
 @login_required
-@role_required("user")
+@role_required(USER_ROLE_USER)
 def actionhandler():
     """Handle the buttons of the order overview and of the new-order page.
 
@@ -53,8 +58,15 @@ def actionhandler():
     If date, observatory or a telescope is missing, the page is shown again
     with the entered data and no order is created.
 
-    :return: rendered ``edit_order_pos.html`` or a redirect.
-    :raises Forbidden: if ``submit_order`` targets an order of another user.
+    Returns
+    -------
+    str or flask.Response
+        Rendered ``edit_order_pos.html`` or a redirect.
+
+    Raises
+    ------
+    werkzeug.exceptions.Forbidden
+        If ``submit_order`` targets an order of another user.
     """
     action = request.form.get("action")
     order_id = request.form.get("order_id")
@@ -107,6 +119,7 @@ def actionhandler():
             form=form,
             order_id=None,
             blocks=blocks,
+            filterset_quantities=filterset_quantities(),
         )
 
     if action in ("save_order", "submit_new_order"):
@@ -123,7 +136,7 @@ def actionhandler():
         except Exception:
             db.session.rollback()
             reference = error_reference()
-            current_app.logger.exception(
+            log.exception(
                 "[%s] Neuer Antrag von Benutzer %s konnte nicht gespeichert werden", reference, current_user.id)
             flash(save_failed_message("Der Antrag", reference), "danger")
             return redirect(url_for("orders.show_orders"))
@@ -142,7 +155,7 @@ def actionhandler():
         except Exception as exc:
             db.session.rollback()
             reference = error_reference()
-            current_app.logger.exception(
+            log.exception(
                 "[%s] Reservierung für Antrag %s konnte nicht gespeichert werden", reference, order_id_for_log)
             flash(reservation_error_message(exc, requested_date, reference), "danger")
             return redirect(url_for("orders.edit_order_pos", order_id=order_head.id))

@@ -4,7 +4,9 @@ Routes::
 
     GET, POST  /orders/<int:order_id>/edit  edit_order_pos()  -> edit_order_pos.html or redirect
 """
-from flask import render_template, url_for, flash, redirect, request, abort, current_app
+import logging
+
+from flask import render_template, url_for, flash, redirect, request, abort
 from flask_login import current_user, login_required
 
 from webapp import db
@@ -15,12 +17,13 @@ from webapp.orders.orderform import (
     poweruser_query,
 )
 from webapp.orders.constants import (
-    ORDER_STATUS_LABELS,
+    ORDER_STATUS_LABELS, USER_ROLE_USER,
 )
 from webapp.orders.orderservices import (
     resolve_coordinates_service,
     get_user_preference_service,
     default_positions,
+    filterset_quantities,
     position_data,
     group_blocks,
     set_position_choices,
@@ -32,9 +35,11 @@ from webapp.orders.orderservices import (
     save_failed_message,
     reservation_error_message,
     can_edit_order,
-    future_date_error,
+    order_form_errors,
 )
 from webapp.users.utils import role_required
+
+log = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------------
@@ -46,7 +51,7 @@ from webapp.users.utils import role_required
 # --------------------------------------------------------------------
 @orders.route("/orders/<int:order_id>/edit", methods=["GET", "POST"])
 @login_required
-@role_required("user")
+@role_required(USER_ROLE_USER)
 def edit_order_pos(order_id):
     """Show and process the form to edit an order and its positions.
 
@@ -61,10 +66,21 @@ def edit_order_pos(order_id):
     * ``resolve_coordinates``: look up the coordinates of the targets and show
       the form again without saving.
 
-    :param order_id: id of the order.
-    :return: rendered ``edit_order_pos.html`` or a redirect.
-    :raises Forbidden: if the order does not exist, belongs to another user
-        (admins excepted) or is not a draft.
+    Parameters
+    ----------
+    order_id : int
+        Id of the order.
+
+    Returns
+    -------
+    str or flask.Response
+        Rendered ``edit_order_pos.html`` or a redirect.
+
+    Raises
+    ------
+    werkzeug.exceptions.Forbidden
+        If the order does not exist, belongs to another user (admins excepted)
+        or is not a draft.
     """
     action = request.form.get("action")
 
@@ -143,6 +159,7 @@ def edit_order_pos(order_id):
             form=form,
             order_id=order_id,
             blocks=blocks,
+            filterset_quantities=filterset_quantities(),
         )
 
     # -------------------------
@@ -154,9 +171,10 @@ def edit_order_pos(order_id):
     # POST save_order or submit-order: Kopf + Positionen speichern (inkl. block_no / row_in_block)
     # -------------------------
     if action == "save_order" or action == "submit_order":
-        date_error = future_date_error(form.head.request_date.data)
-        if date_error:
-            flash(date_error, "warning")
+        errors = order_form_errors(form)
+        if errors:
+            for message in errors:
+                flash(message, "warning")
             return redirect(url_for("orders.edit_order_pos", order_id=order_id))
         # Kopf speichern
         apply_head(order_head, form.head)
@@ -172,7 +190,7 @@ def edit_order_pos(order_id):
         except Exception as exc:
             db.session.rollback()
             reference = error_reference()
-            current_app.logger.exception(
+            log.exception(
                 "[%s] Reservierung für Antrag %s konnte nicht gespeichert werden", reference, order_id)
             flash(reservation_error_message(exc, requested_date, reference), "danger")
             return redirect(url_for("orders.edit_order_pos", order_id=order_id))
@@ -188,7 +206,7 @@ def edit_order_pos(order_id):
         except Exception:
             db.session.rollback()
             reference = error_reference()
-            current_app.logger.exception("[%s] Antrag %s konnte nicht gespeichert werden", reference, order_id)
+            log.exception("[%s] Antrag %s konnte nicht gespeichert werden", reference, order_id)
             flash(save_failed_message("Der Antrag", reference), "danger")
             return redirect(url_for("orders.edit_order_pos", order_id=order_id))
 
@@ -230,6 +248,7 @@ def edit_order_pos(order_id):
             form=form,
             order_id=order_id,
             blocks=blocks,
+            filterset_quantities=filterset_quantities(),
         )
 
     # -------------------------

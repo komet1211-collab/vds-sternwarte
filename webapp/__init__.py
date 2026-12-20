@@ -9,11 +9,14 @@ from flask_wtf.csrf import CSRFProtect
 from sqlalchemy import MetaData
 #import jinja_partials
 from celery import Celery, Task
-import traceback
+import logging
 from webapp.config import Config
+from webapp.logging_setup import setup_logging
 from webapp.admin.utils import init_admin
 from webapp.orders import constants
 from celery.schedules import crontab
+
+log = logging.getLogger(__name__)
 
 bcrypt = Bcrypt()
 login_manager = LoginManager()
@@ -67,6 +70,7 @@ def create_app(config_class=Config):
             broker_url=app.config['CELERY_BROKER_URL'],
             result_backend=app.config['CELERY_RESULT_BACKEND'],
             task_ignore_result=True, # default is to ignore result, i.e. when sending emails
+            worker_hijack_root_logger=False, # Logging kommt aus setup_logging(), nicht von Celery
             beat_schedule={
                'expire-reservations-task': {
                     'task': 'webapp.tasks.expire_reservations_task',
@@ -76,6 +80,7 @@ def create_app(config_class=Config):
         ),
     )
     app.config.from_prefixed_env()
+    setup_logging(app)
     celery_init_app(app)
 
     @app.context_processor
@@ -121,6 +126,5 @@ def init_users(app):
     with app.app_context():
         try:
             setup_users()
-        except:
-            print('WARN: Could not initialize users')
-            traceback.print_exc()
+        except Exception:
+            log.exception('Benutzer konnten nicht initialisiert werden')
