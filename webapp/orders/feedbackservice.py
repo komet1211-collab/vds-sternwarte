@@ -17,7 +17,37 @@ from webapp.orders.constants import (
     ORDER_STATUS_EXECUTED,
     ORDER_STATUS_PICURES_READY,
     ORDER_STATUS_STATISTICS_OPEN,
+    ORDER_STATUS_DOCUMENTED,
+    USER_ROLE_ADMIN,
 )
+
+def can_edit_feedback(feedback, user, is_admin=None):
+    """Darf ``user`` die abgeschlossene Rückmeldung korrigieren?
+
+    Gilt für die Bearbeiten-Route und den Stift in der Beobachtungsdatenbank.
+
+    Parameters
+    ----------
+    feedback : ObservationRequest
+        Rückmeldung.
+    user : User
+        Angemeldeter Benutzer.
+    is_admin : bool, optional
+        Admin-Status von ``user``, falls schon bekannt. Listen ermitteln ihn einmal
+        statt je Zeile (has_role fragt die Datenbank).
+
+    Returns
+    -------
+    bool
+        True für Rückmeldungen zu einem Antrag (mit source_request_id) im Status
+        dokumentiert, wenn ``user`` Antragsteller oder Admin ist.
+    """
+    if feedback.source_request_id is None or feedback.status != ORDER_STATUS_DOCUMENTED:
+        return False
+    if feedback.user_id == user.id:
+        return True
+    return user.has_role(USER_ROLE_ADMIN) if is_admin is None else is_admin
+
 
 # Geeignete vergangene Anträge werden in die Beobachtungsrückmeldung übernommen.
 # Abarbeitung der Anträge
@@ -44,7 +74,21 @@ POSITION_COLUMNS = tuple(
 )
 
 
-def copy_due_feedback(user_id=None):
+def copy_due_feedback(user_id=None, poweruser_id=None):
+    """Fällige vergangene Anträge als offene Beobachtungsrückmeldung kopieren.
+
+    Parameters
+    ----------
+    user_id : int, optional
+        Nur Anträge dieses Antragstellers.
+    poweruser_id : int, optional
+        Nur Anträge, bei denen dieser Benutzer als PowerUser eingetragen ist.
+
+    Returns
+    -------
+    int
+        Anzahl der angelegten Rückmeldungen.
+    """
     feedback_copy = aliased(ObservationRequest)
     query = ObservationRequest.query.filter(
         ObservationRequest.source_request_id.is_(None),
@@ -73,6 +117,11 @@ def copy_due_feedback(user_id=None):
     if user_id is not None:
         query = query.filter(
             ObservationRequest.user_id == user_id
+        )
+
+    if poweruser_id is not None:
+        query = query.filter(
+            ObservationRequest.request_poweruser_id == poweruser_id
         )
 
     copied = 0

@@ -18,8 +18,11 @@ from webapp.orders import orders
 from webapp.orders.constants import (
     ORDER_STATUS_STATISTICS_OPEN,
     ORDER_STATUS_DOCUMENTED,
+    USER_ROLE_ADMIN,
+    USER_ROLE_POWERUSER,
+    USER_ROLE_USER,
 )
-from webapp.orders.feedbackform import FeedbackForm
+from webapp.orders.feedbackform import FeedbackForm, FeedbackPositionForm
 from webapp.orders.feedbackservice import POSITION_COLUMNS
 from webapp.orders.lights_storage import LightsStorageError, normalize_path
 from webapp.users.utils import role_required
@@ -34,13 +37,15 @@ EDIT_HEAD = (
     'remark',
 )
 
-# lights_path und mosaic_panel haben (noch) keine Formularfelder auf der Rückmeldeseite
-# Daher müssen wir sie zunächst noch unterdrücken.
-# TODO: Formularfeld um Pfadeingabe und Mosaik erweitern.
+# Nur Spalten mit Formularfeld: neue Tabellenspalten ohne Feld (z. B. ra_deg,
+# dec_deg, coordinate_source) bleiben beim Speichern unverändert, statt einen
+# AttributeError auszulösen. lights_path und mosaic_panel haben inzwischen Felder
+# und werden mitgespeichert.
 EDIT_POSITION = tuple(
     name
     for name in POSITION_COLUMNS
-    if name not in ('observation_request_id', 'row_no', 'lights_path', 'mosaic_panel')
+    if name not in ('observation_request_id', 'row_no')
+    and hasattr(FeedbackPositionForm, name)
 )
 
 
@@ -235,7 +240,7 @@ def save_feedback(feedback, form):
 )
 
 @login_required
-@role_required('user')
+@role_required(USER_ROLE_USER)
 def observation_feedback(feedback_id):
     statement = (
         select(ObservationRequest)
@@ -330,7 +335,7 @@ def observation_feedback(feedback_id):
     methods=['GET', 'POST'],
 )
 @login_required
-@role_required('user')
+@role_required(USER_ROLE_USER)
 def edit_observation_feedback(feedback_id):
     statement = (
             select(ObservationRequest)
@@ -355,8 +360,11 @@ def edit_observation_feedback(feedback_id):
             404,
             description='Dieser Datensatz ist keine Rückmeldungskopie.',
         )
- 
-    if feedback.user_id != current_user.id:
+
+    # Korrigieren dürfen Antragsteller und Admins; zusammen mit dem Status ist das
+    # can_edit_feedback (Stift in der Beobachtungsdatenbank). Erst 403, damit Fremde
+    # nichts über den Status erfahren.
+    if feedback.user_id != current_user.id and not current_user.has_role(USER_ROLE_ADMIN):
         abort(403)
 
     if feedback.status != ORDER_STATUS_DOCUMENTED:
@@ -418,7 +426,7 @@ def edit_observation_feedback(feedback_id):
     methods=['POST'],
 )
 @login_required
-@role_required('poweruser')
+@role_required(USER_ROLE_POWERUSER)
 def cancel_observation_feedback(feedback_id):
     statement = (
         select(ObservationRequest)
